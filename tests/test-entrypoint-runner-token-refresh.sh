@@ -15,6 +15,9 @@ trap 'rm -rf "$sandbox"' EXIT
 mkdir "$sandbox/bin"
 
 awk '/^# Load environment variables from config service if configured/{f=1} /^# Install Python dependencies/{f=0} f' "$ENTRYPOINT" > "$sandbox/block.sh"
+# The entrypoint calls the CLI by absolute path; point it at the stub.
+sed -i "s#/usr/local/bin/osc#$sandbox/bin/osc#g" "$sandbox/block.sh"
+grep -q "$sandbox/bin/osc" "$sandbox/block.sh" || { echo "FAIL: CLI call not found in config block"; exit 1; }
 if [ ! -s "$sandbox/block.sh" ]; then
   fail "could not extract config block from entrypoint"
   exit 1
@@ -51,16 +54,16 @@ cat > "$sandbox/bin/timeout" <<'STUB'
 shift
 exec "$@"
 STUB
-cat > "$sandbox/bin/npx" <<'STUB'
+cat > "$sandbox/bin/osc" <<'STUB'
 #!/bin/bash
-echo "$OSC_ACCESS_TOKEN" > "$SANDBOX/npx-token"
+echo "$OSC_ACCESS_TOKEN" > "$SANDBOX/cli-token"
 echo "export FOO=bar"
 STUB
 chmod +x "$sandbox/bin/"*
 
 run_block() {
   local mode=$1; shift
-  rm -f "$sandbox/npx-token" "$sandbox/sent-body"
+  rm -f "$sandbox/cli-token" "$sandbox/sent-body"
   env -i PATH="$sandbox/bin:/usr/bin:/bin" SANDBOX="$sandbox" CURL_MODE="$mode" \
     OSC_ACCESS_TOKEN=orig-token-secret CONFIG_SVC=store OSAAS_CLI_VERSION=4.35.0 "$@" \
     bash -c 'set -e; '"$(cat "$sandbox/block.sh")"'; echo "REACHED_PIP APP_TOKEN=$OSC_ACCESS_TOKEN REFRESH=${OSC_REFRESH_TOKEN:-}"' \
@@ -71,13 +74,13 @@ run_block() {
 # Success path: config load uses the fresh token, app keeps the original
 rc=$(run_block ok)
 if [ "$rc" = "0" ] \
-  && [ "$(cat "$sandbox/npx-token")" = "fresh-pat" ] \
+  && [ "$(cat "$sandbox/cli-token")" = "fresh-pat" ] \
   && grep -q 'REACHED_PIP APP_TOKEN=orig-token-secret REFRESH=orig-token-secret' "$sandbox/stdout" \
   && [ "$(cat "$sandbox/sent-body")" = '{"token":"orig-token-secret"}' ] \
   && ! grep -q WARNING "$sandbox/stderr"; then
   pass "success: config-to-env gets fresh PAT, app keeps original token and gains OSC_REFRESH_TOKEN"
 else
-  fail "success path (rc=$rc, npx token=$(cat "$sandbox/npx-token" 2>/dev/null))"
+  fail "success path (rc=$rc, cli token=$(cat "$sandbox/cli-token" 2>/dev/null))"
 fi
 
 # Pre-set OSC_REFRESH_TOKEN is the exchange input
@@ -93,7 +96,7 @@ for spec in "expired:401:refresh_token_expired" "invalid:401:refresh_token_inval
   mode=${spec%%:*}; rest=${spec#*:}; status=${rest%%:*}; code=${rest#*:}
   rc=$(run_block "$mode")
   if [ "$rc" = "0" ] \
-    && [ "$(cat "$sandbox/npx-token")" = "orig-token-secret" ] \
+    && [ "$(cat "$sandbox/cli-token")" = "orig-token-secret" ] \
     && grep -q 'REACHED_PIP APP_TOKEN=orig-token-secret' "$sandbox/stdout" \
     && grep -q "\[CONFIG\] WARNING: runner token exchange failed (HTTP $status, code=$code)" "$sandbox/stderr" \
     && ! grep -q 'orig-token-secret' "$sandbox/stderr"; then
