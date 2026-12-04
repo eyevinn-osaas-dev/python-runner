@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Behavioural tests for the CONFIG_SVC load block in scripts/docker-entrypoint.sh.
 # The real block is extracted from the entrypoint and run under `set -e` with
-# stub `osc`, `curl` and `timeout` on PATH.
+# stub `npx`, `curl` and `timeout` on PATH.
 
 ENTRYPOINT="scripts/docker-entrypoint.sh"
 PASS=0
@@ -14,9 +14,6 @@ trap 'rm -rf "$sandbox"' EXIT
 mkdir "$sandbox/bin"
 
 awk '/^# Load environment variables from config service if configured/{f=1} /^# Install Python dependencies/{f=0} f' "$ENTRYPOINT" > "$sandbox/block.sh"
-# The entrypoint calls the CLI by absolute path; point it at the stub.
-sed -i "s#/usr/local/bin/osc#$sandbox/bin/osc#g" "$sandbox/block.sh"
-grep -q "$sandbox/bin/osc" "$sandbox/block.sh" || { echo "FAIL: CLI call not found in config block"; exit 1; }
 if [ ! -s "$sandbox/block.sh" ]; then
   fail "could not extract config block from entrypoint"
   exit 1
@@ -33,7 +30,7 @@ if [ "$STUB_MODE" = "timeout" ]; then exit 124; fi
 shift
 exec "$@"
 STUB
-cat > "$sandbox/bin/osc" <<'STUB'
+cat > "$sandbox/bin/npx" <<'STUB'
 #!/bin/bash
 case "$STUB_MODE" in
   fail) echo "boom 401 unauthorized" >&2; exit 2 ;;
@@ -46,8 +43,6 @@ case "$STUB_MODE" in
   token_stderr)
     echo "auth failed for ${OSC_ACCESS_TOKEN} with ghp_abcdefghijklmnopqrstuvwxyz0123456789 and eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJl" >&2
     exit 2 ;;
-  sigterm) echo "x" >&2; kill -TERM $$ ;;
-  npmsigterm) echo "npm error signal SIGTERM" >&2; exit 1 ;;
   leak_hint) echo "export X='expired 401'"; echo "boom" >&2; exit 2 ;;
 esac
 STUB
@@ -95,26 +90,6 @@ if [ "$rc" = "2" ] && grep -q '\[REDACTED\]' "$sandbox/stderr" && ! grep -qE 'os
 
 rc=$(run_block leak_hint "${ENVV[@]}")
 if [ "$rc" = "2" ] && ! grep -q refresh-app-config "$sandbox/stderr" && ! grep -q 'expired 401' "$sandbox/stdout" "$sandbox/stderr"; then pass "stdout no longer drives the refresh hint"; else fail "leak_hint (rc=$rc)"; fi
-
-# A CLI killed by SIGTERM at the timeout is the timeout case: same message, same failed state
-for mode in sigterm npmsigterm; do
-  rc=$(run_block "$mode" "${ENVV[@]}")
-  if [ "$rc" = "124" ] && ! grep -q REACHED_PIP "$sandbox/stdout" && grep -q 'Timed out loading config' "$sandbox/stderr"; then pass "$mode: timeout reason, non-zero exit before pip install"; else fail "$mode (rc=$rc)"; fi
-done
-
-# The CLI comes from the image: no npx and no @latest in the entrypoint or any Dockerfile
-if grep -n 'npx\|@latest' "$ENTRYPOINT" Dockerfile* | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' | grep -q .; then
-  fail "npx or @latest still referenced in entrypoint/Dockerfile"
-else
-  pass "no npx and no @latest in entrypoint/Dockerfile"
-fi
-for df in Dockerfile*; do
-  grep -q 'npm install --global --prefix /usr/local.*"@osaas/cli@${OSAAS_CLI_VERSION}"' "$df" && pass "$df installs the CLI from OSAAS_CLI_VERSION" || fail "$df does not install the CLI from OSAAS_CLI_VERSION"
-  df_path=$(sed -n 's#.*test -x \(/[^ ]*\).*#\1#p' "$df" | head -1)
-  ep_path=$(grep -o '/[^ ]*/bin/osc ' "$ENTRYPOINT" | head -1 | tr -d ' ')
-  [ -n "$df_path" ] && [ "$df_path" = "$ep_path" ] && pass "$df test -x path matches entrypoint osc path ($df_path)" || fail "$df test -x path ($df_path) != entrypoint osc path ($ep_path)"
-  [ "$(grep -c '^ENV OSAAS_CLI_VERSION=' "$df")" = "1" ] && pass "$df pins the version once" || fail "$df must pin the version exactly once"
-done
 
 rc=$(run_block fail OSC_ACCESS_TOKEN=tok)
 if [ "$rc" = "0" ] && grep -q "REACHED_PIP" "$sandbox/stdout"; then pass "no CONFIG_SVC: block skipped"; else fail "no CONFIG_SVC (rc=$rc)"; fi

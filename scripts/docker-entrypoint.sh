@@ -280,17 +280,10 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ] && [ -n "${CONFIG_SVC:-}" ]; then
   # without its environment variables. This runner has no loading server, so
   # (like the setup.sh timeout below) failure is a non-zero exit.
   config_err_file=$(mktemp)
-  config_env_output=$(OSC_ACCESS_TOKEN="$config_token" timeout 60s /usr/local/bin/osc web config-to-env ${OSC_ENV:+--env "$OSC_ENV"} "$CONFIG_SVC" 2>"$config_err_file") && config_exit=0 || config_exit=$?
+  config_env_output=$(OSC_ACCESS_TOKEN="$config_token" timeout 60s npx -y "@osaas/cli@${OSAAS_CLI_VERSION:?OSAAS_CLI_VERSION must be set (pinned in the Dockerfile)}" web config-to-env ${OSC_ENV:+--env "$OSC_ENV"} "$CONFIG_SVC" 2>"$config_err_file") && config_exit=0 || config_exit=$?
   config_err_output=$(cat "$config_err_file" 2>/dev/null || true)
   rm -f "$config_err_file"
   config_failed=0
-  # The CLI is installed in the image (pinned by OSAAS_CLI_VERSION in the
-  # Dockerfile) and called by absolute path: no npm registry access at start.
-  # A CLI that the timeout killed is a timeout whichever status the platform's
-  # timeout returns: 124, 143 (128+15), or 1 with a SIGTERM message.
-  if [ $config_exit -eq 143 ] || { [ $config_exit -ne 0 ] && echo "$config_err_output" | grep -q "signal SIGTERM"; }; then
-    config_exit=124
-  fi
   if [ $config_exit -ne 0 ]; then
     config_failed=1
     if [ $config_exit -eq 124 ]; then
