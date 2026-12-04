@@ -29,6 +29,7 @@ STUB
 # timeout stub: STUB_MODE=timeout simulates exit 124, otherwise run the command
 cat > "$sandbox/bin/timeout" <<'STUB'
 #!/bin/bash
+if [ -n "$COUNT_FILE" ]; then echo x >> "$COUNT_FILE"; fi
 if [ "$STUB_MODE" = "timeout" ]; then exit 124; fi
 shift
 exec "$@"
@@ -36,6 +37,8 @@ STUB
 cat > "$sandbox/bin/osc" <<'STUB'
 #!/bin/bash
 case "$STUB_MODE" in
+  flaky) if [ "$(wc -l < "$COUNT_FILE")" -le 1 ]; then echo "boom" >&2; exit 2; fi; echo "export FOO=bar"; exit 0 ;;
+  stdout401) echo "export X=401"; echo "boom" >&2; exit 2 ;;
   fail) echo "boom 401 unauthorized" >&2; exit 2 ;;
   empty) exit 0 ;;
   garbled) echo "npm notice something"; echo "export my-key=1"; exit 0 ;;
@@ -51,6 +54,8 @@ case "$STUB_MODE" in
   leak_hint) echo "export X='expired 401'"; echo "boom" >&2; exit 2 ;;
 esac
 STUB
+# sleep stub: the retry backoff must not slow the tests down
+printf '#!/bin/bash\nexit 0\n' > "$sandbox/bin/sleep"
 chmod +x "$sandbox/bin/"*
 
 run_block() {
@@ -118,6 +123,29 @@ for df in Dockerfile*; do
   install_run=$(awk '{ if (sub(/\\$/, "")) { buf = buf $0 } else { print buf $0; buf = "" } }' "$df" | grep 'npm install --global' | head -1)
   if echo "$install_run" | grep -q 'npm cache clean --force' && echo "$install_run" | grep -q 'rm -rf /root/.npm'; then pass "$df removes the npm cache in the install layer"; else fail "$df install RUN has no npm cache cleanup"; fi
 done
+
+# Retries: up to 3 attempts, each call counted in COUNT_FILE
+count_calls() { wc -l < "$sandbox/count" | tr -d ' '; }
+
+: > "$sandbox/count"
+rc=$(run_block flaky "${ENVV[@]}" COUNT_FILE="$sandbox/count")
+if [ "$rc" = "0" ] && [ "$(count_calls)" = "2" ] && grep -q "REACHED_PIP FOO=bar" "$sandbox/stdout" && grep -q "Loaded 1 environment variable" "$sandbox/stdout" && grep -q 'WARNING: Failed to load config (attempt 1/3: exit code 2)' "$sandbox/stderr"; then pass "fails once then succeeds: retried, warning logged"; else fail "flaky (rc=$rc, calls=$(count_calls))"; fi
+
+: > "$sandbox/count"
+rc=$(run_block fail "${ENVV[@]}" COUNT_FILE="$sandbox/count")
+if [ "$rc" = "2" ] && [ "$(count_calls)" = "1" ] && ! grep -q 'retrying in' "$sandbox/stderr"; then pass "401 on stderr is not retried"; else fail "permanent failure (rc=$rc, calls=$(count_calls))"; fi
+
+: > "$sandbox/count"
+rc=$(run_block timeout "${ENVV[@]}" COUNT_FILE="$sandbox/count")
+if [ "$rc" = "124" ] && [ "$(count_calls)" = "3" ] && grep -q 'attempt 2/3: config-to-env timed out after 60s' "$sandbox/stderr" && grep -q 'Not starting the application without its configuration' "$sandbox/stderr"; then pass "always times out: 3 attempts, exit 124"; else fail "timeout retries (rc=$rc, calls=$(count_calls))"; fi
+
+: > "$sandbox/count"
+rc=$(run_block stdout401 "${ENVV[@]}" COUNT_FILE="$sandbox/count")
+if [ "$rc" = "2" ] && [ "$(count_calls)" = "3" ]; then pass "401 only on stdout is still retried"; else fail "stdout401 (rc=$rc, calls=$(count_calls))"; fi
+
+: > "$sandbox/count"
+rc=$(run_block garbled "${ENVV[@]}" COUNT_FILE="$sandbox/count")
+if [ "$rc" = "1" ] && [ "$(count_calls)" = "3" ] && grep -q 'no valid export statements' "$sandbox/stderr"; then pass "output with no valid exports is retried, then exits 1"; else fail "garbled retries (rc=$rc, calls=$(count_calls))"; fi
 
 rc=$(run_block fail OSC_ACCESS_TOKEN=tok)
 if [ "$rc" = "0" ] && grep -q "REACHED_PIP" "$sandbox/stdout"; then pass "no CONFIG_SVC: block skipped"; else fail "no CONFIG_SVC (rc=$rc)"; fi

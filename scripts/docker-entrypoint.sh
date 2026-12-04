@@ -279,20 +279,71 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ] && [ -n "${CONFIG_SVC:-}" ]; then
   # A failure to load the config is fatal: continuing would start the app
   # without its environment variables. This runner has no loading server, so
   # (like the setup.sh timeout below) failure is a non-zero exit.
-  config_err_file=$(mktemp)
-  config_env_output=$(OSC_ACCESS_TOKEN="$config_token" timeout 60s /usr/local/bin/osc web config-to-env ${OSC_ENV:+--env "$OSC_ENV"} "$CONFIG_SVC" 2>"$config_err_file") && config_exit=0 || config_exit=$?
-  config_err_output=$(cat "$config_err_file" 2>/dev/null || true)
-  rm -f "$config_err_file"
-  config_failed=0
+  # Up to 3 attempts, 3s apart, each bounded by the 60s timeout (same shape as
+  # web-runner). Retried: a timeout, any other non-zero exit, and exit 0 with
+  # output holding no valid export line. Not retried: stderr that names an
+  # expired/unauthorized/forbidden/not-found condition (a retry cannot fix it).
+  # Only stderr is matched, never stdout: stdout holds decrypted values.
   # The CLI is installed in the image (pinned by OSAAS_CLI_VERSION in the
   # Dockerfile) and called by absolute path: no npm registry access at start.
-  # A CLI that the timeout killed is a timeout whichever status the platform's
-  # timeout returns: 124, 143 (128+15), or 1 with a SIGTERM message.
-  if [ $config_exit -eq 143 ] || { [ $config_exit -ne 0 ] && echo "$config_err_output" | grep -q "signal SIGTERM"; }; then
-    config_exit=124
-  fi
-  if [ $config_exit -ne 0 ]; then
-    config_failed=1
+  config_max_attempts=3
+  config_attempt=0
+  config_failed=1
+  config_empty=0
+  config_exit=0
+  config_err_output=""
+  config_env_output=""
+  valid_exports=""
+  while [ $config_attempt -lt $config_max_attempts ]; do
+    config_attempt=$((config_attempt + 1))
+    config_err_file=$(mktemp)
+    config_env_output=$(OSC_ACCESS_TOKEN="$config_token" timeout 60s /usr/local/bin/osc web config-to-env ${OSC_ENV:+--env "$OSC_ENV"} "$CONFIG_SVC" 2>"$config_err_file") && config_exit=0 || config_exit=$?
+    config_err_output=$(cat "$config_err_file" 2>/dev/null || true)
+    rm -f "$config_err_file"
+    # A CLI that the timeout killed is a timeout whichever status the platform's
+    # timeout returns: 124, 143 (128+15), or 1 with a SIGTERM message.
+    if [ $config_exit -eq 143 ] || { [ $config_exit -ne 0 ] && echo "$config_err_output" | grep -q "signal SIGTERM"; }; then
+      config_exit=124
+    fi
+    config_fail_reason=""
+    valid_exports=""
+    if [ $config_exit -ne 0 ]; then
+      if [ $config_exit -eq 124 ]; then
+        config_fail_reason="config-to-env timed out after 60s"
+      else
+        config_fail_reason="exit code $config_exit"
+      fi
+    elif [ -z "$(echo "$config_env_output" | tr -d '[:space:]')" ]; then
+      # Empty store is not a failure
+      config_failed=0
+      config_empty=1
+      break
+    else
+      valid_exports=$(echo "$config_env_output" | grep "^export [A-Za-z_][A-Za-z0-9_]*=") || valid_exports=""
+      if [ -n "$valid_exports" ]; then
+        config_failed=0
+        break
+      fi
+      config_fail_reason="config service returned output with no valid export statements"
+    fi
+    if [ $config_exit -ne 0 ] && echo "$config_err_output" | grep -qiE 'expired|unauthori[sz]ed|401|403|forbidden|not found|404'; then
+      break
+    fi
+    if [ $config_attempt -ge $config_max_attempts ]; then
+      break
+    fi
+    echo "[CONFIG] WARNING: Failed to load config (attempt $config_attempt/$config_max_attempts: $config_fail_reason) — retrying in 3s" >&2
+    sleep 3
+  done
+  if [ $config_failed -eq 0 ]; then
+    if [ $config_empty -eq 1 ]; then
+      echo "[CONFIG] Config service '$CONFIG_SVC' has no parameters"
+    else
+      eval "$valid_exports"
+      var_count=$(echo "$valid_exports" | wc -l | tr -d ' ')
+      echo "[CONFIG] Loaded $var_count environment variable(s) — available for build and runtime"
+    fi
+  elif [ $config_exit -ne 0 ]; then
     if [ $config_exit -eq 124 ]; then
       echo "[CONFIG] ERROR: Timed out loading config from config service '$CONFIG_SVC'" >&2
     else
@@ -301,28 +352,16 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ] && [ -n "${CONFIG_SVC:-}" ]; then
     if echo "$config_err_output" | grep -qiE '401|403|unauthori[sz]ed|forbidden|expired'; then
       echo "[CONFIG] Hint: the access token may have expired. Run refresh-app-config to renew it." >&2
     fi
-  elif [ -z "$(echo "$config_env_output" | tr -d '[:space:]')" ]; then
-    # Empty store is not a failure
-    echo "[CONFIG] Config service '$CONFIG_SVC' has no parameters"
   else
-    valid_exports=$(echo "$config_env_output" | grep "^export [A-Za-z_][A-Za-z0-9_]*=") || valid_exports=""
-    if [ -n "$valid_exports" ]; then
-      eval "$valid_exports"
-      var_count=$(echo "$valid_exports" | wc -l | tr -d ' ')
-      echo "[CONFIG] Loaded $var_count environment variable(s)"
-    else
-      config_failed=1
-      # Never print the output itself: it holds decrypted parameter values.
-      # Names only (tenant-chosen keys), enough to see which key is invalid.
-      rejected_lines=$(echo "$config_env_output" | grep -c "^export " || true)
-      rejected_names=$(echo "$config_env_output" | sed -n 's/^export \([^= ]*\)=.*/\1/p' | head -n 10 | cut -c1-64 | tr '\n' ' ')
-      echo "[CONFIG] ERROR: Config service '$CONFIG_SVC' returned output with no valid export lines ($rejected_lines export line(s) rejected, names: ${rejected_names:-none}; values not logged)" >&2
-    fi
+    # Never print the output itself: it holds decrypted parameter values.
+    # Names only (tenant-chosen keys), enough to see which key is invalid.
+    rejected_lines=$(echo "$config_env_output" | grep -c "^export " || true)
+    rejected_names=$(echo "$config_env_output" | sed -n 's/^export \([^= ]*\)=.*/\1/p' | head -n 10 | cut -c1-64 | tr '\n' ' ')
+    echo "[CONFIG] ERROR: Config service '$CONFIG_SVC' returned output with no valid export lines ($rejected_lines export line(s) rejected, names: ${rejected_names:-none}; values not logged)" >&2
   fi
   if [ $config_failed -ne 0 ]; then
-    if [ $config_exit -eq 124 ]; then
-      exit 124
-    elif [ $config_exit -ne 0 ]; then
+    echo "[CONFIG] Not starting the application without its configuration." >&2
+    if [ $config_exit -ne 0 ]; then
       exit "$config_exit"
     fi
     exit 1
