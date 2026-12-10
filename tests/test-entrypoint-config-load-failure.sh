@@ -51,6 +51,10 @@ case "$STUB_MODE" in
     exit 2 ;;
   sigterm) echo "x" >&2; kill -TERM $$ ;;
   npmsigterm) echo "npm error signal SIGTERM" >&2; exit 1 ;;
+  store_5xx)
+    # A store that is down until $STORE_UP_FILE exists (a 5xx-style, non-permanent failure)
+    if [ -e "$STORE_UP_FILE" ]; then echo "export FOO=bar"; exit 0; fi
+    echo "HTTP 503 Service Unavailable" >&2; exit 2 ;;
   leak_hint) echo "export X='expired 401'"; echo "boom" >&2; exit 2 ;;
 esac
 STUB
@@ -146,6 +150,18 @@ if [ "$rc" = "2" ] && [ "$(count_calls)" = "3" ]; then pass "401 only on stdout 
 : > "$sandbox/count"
 rc=$(run_block garbled "${ENVV[@]}" COUNT_FILE="$sandbox/count")
 if [ "$rc" = "1" ] && [ "$(count_calls)" = "3" ] && grep -q 'no valid export statements' "$sandbox/stderr"; then pass "output with no valid exports is retried, then exits 1"; else fail "garbled retries (rc=$rc, calls=$(count_calls))"; fi
+
+# Restart recovery: a failed load exits, and the container restart (a fresh run of the
+# block; the kubelet reruns the entrypoint from the top) picks up the recovered store.
+: > "$sandbox/count"
+rm -f "$sandbox/store_up"
+rc=$(run_block store_5xx "${ENVV[@]}" COUNT_FILE="$sandbox/count" STORE_UP_FILE="$sandbox/store_up")
+if [ "$rc" = "2" ] && [ "$(count_calls)" = "3" ] && grep -q 'attempt 2/3' "$sandbox/stderr" && grep -q 'Not starting the application without its configuration' "$sandbox/stderr" && ! grep -q REACHED_PIP "$sandbox/stdout"; then pass "5xx-style failure: 3 attempts (not permanent), exits non-zero before pip install"; else fail "5xx store down (rc=$rc, calls=$(count_calls))"; fi
+
+touch "$sandbox/store_up"
+: > "$sandbox/count"
+rc=$(run_block store_5xx "${ENVV[@]}" COUNT_FILE="$sandbox/count" STORE_UP_FILE="$sandbox/store_up")
+if [ "$rc" = "0" ] && [ "$(count_calls)" = "1" ] && grep -q "REACHED_PIP FOO=bar" "$sandbox/stdout" && grep -q "Loaded 1 environment variable" "$sandbox/stdout" && ! grep -q 'Not starting the application' "$sandbox/stdout" "$sandbox/stderr"; then pass "restart after store recovery loads the config and reaches pip install"; else fail "restart recovery (rc=$rc, calls=$(count_calls))"; fi
 
 rc=$(run_block fail OSC_ACCESS_TOKEN=tok)
 if [ "$rc" = "0" ] && grep -q "REACHED_PIP" "$sandbox/stdout"; then pass "no CONFIG_SVC: block skipped"; else fail "no CONFIG_SVC (rc=$rc)"; fi
