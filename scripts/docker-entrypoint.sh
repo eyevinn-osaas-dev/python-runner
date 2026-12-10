@@ -231,12 +231,11 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ] && [ -n "${CONFIG_SVC:-}" ]; then
     _extracted=$(echo "$OSC_MCP_URL" | sed -n 's|.*\.svc\.\([a-z]*\)\.osaas\.io.*|\1|p')
     OSC_ENV=${_extracted:-prod}
   fi
-  # Token refresh block (Stage 1 of Eyevinn/python-runner#39). OSC_ACCESS_TOKEN
-  # is a long-lived runner-refresh token. Exchange it for a 1h PAT that is used
-  # ONLY for the config load below; the app keeps the original
-  # OSC_ACCESS_TOKEN, and additionally gets OSC_REFRESH_TOKEN so it can renew a
-  # PAT itself. Never assign OSC_ACCESS_TOKEN in the shell: it would reach the
-  # app (Stage 2, gated on REJECT_RUNNER_REFRESH_TOKENS, does that). A
+  # Token refresh block (Stage 2 of Eyevinn/python-runner#39). OSC_ACCESS_TOKEN
+  # is a long-lived runner-refresh token. Exchange it for a 1h PAT. After a
+  # successful exchange the app gets the PAT as OSC_ACCESS_TOKEN and the
+  # original token stays in OSC_REFRESH_TOKEN so the app can renew the PAT
+  # itself. On any failure the app keeps the original OSC_ACCESS_TOKEN. A
   # parameter-store key named OSC_REFRESH_TOKEN loaded later overrides this.
   export OSC_REFRESH_TOKEN="${OSC_REFRESH_TOKEN:-$OSC_ACCESS_TOKEN}"
   config_token="$OSC_ACCESS_TOKEN"
@@ -257,6 +256,7 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ] && [ -n "${CONFIG_SVC:-}" ]; then
   fi
   if [ -n "$fresh_token" ]; then
     config_token="$fresh_token"
+    export OSC_ACCESS_TOKEN="$fresh_token"
   else
     refresh_code=$(node -e "$refresh_parse" "$refresh_resp_file" code 2>/dev/null) || refresh_code=""
     refresh_code=$(printf '%s' "$refresh_code" | tr -cd 'A-Za-z0-9_-')

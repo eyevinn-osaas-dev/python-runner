@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Behavioural tests for the runner token exchange in scripts/docker-entrypoint.sh.
-# Stage 1 contract: config-to-env authenticates with the fresh 1h PAT, the app
-# keeps the original OSC_ACCESS_TOKEN and gains OSC_REFRESH_TOKEN. `jq` is NOT in
+# Stage 2 contract: config-to-env authenticates with the fresh 1h PAT, the app
+# gets the PAT as OSC_ACCESS_TOKEN and the original token in OSC_REFRESH_TOKEN. `jq` is NOT in
 # the runner image, so a stub that exits 127 is on PATH ahead of /usr/bin.
 
 ENTRYPOINT="scripts/docker-entrypoint.sh"
@@ -71,21 +71,22 @@ run_block() {
   echo $?
 }
 
-# Success path: config load uses the fresh token, app keeps the original
+# Success path: config load uses the fresh token, app gets it as OSC_ACCESS_TOKEN
 rc=$(run_block ok)
 if [ "$rc" = "0" ] \
   && [ "$(cat "$sandbox/cli-token")" = "fresh-pat" ] \
-  && grep -q 'REACHED_PIP APP_TOKEN=orig-token-secret REFRESH=orig-token-secret' "$sandbox/stdout" \
+  && grep -q 'REACHED_PIP APP_TOKEN=fresh-pat REFRESH=orig-token-secret' "$sandbox/stdout" \
+  && ! grep -q 'fresh-pat' "$sandbox/stderr" \
   && [ "$(cat "$sandbox/sent-body")" = '{"token":"orig-token-secret"}' ] \
   && ! grep -q WARNING "$sandbox/stderr"; then
-  pass "success: config-to-env gets fresh PAT, app keeps original token and gains OSC_REFRESH_TOKEN"
+  pass "success: config-to-env gets fresh PAT, app gets fresh PAT as OSC_ACCESS_TOKEN, original stays in OSC_REFRESH_TOKEN, fresh PAT not logged"
 else
   fail "success path (rc=$rc, cli token=$(cat "$sandbox/cli-token" 2>/dev/null))"
 fi
 
 # Pre-set OSC_REFRESH_TOKEN is the exchange input
 rc=$(run_block ok OSC_REFRESH_TOKEN=preset-refresh)
-if [ "$rc" = "0" ] && [ "$(cat "$sandbox/sent-body")" = '{"token":"preset-refresh"}' ] && grep -q 'REFRESH=preset-refresh' "$sandbox/stdout"; then
+if [ "$rc" = "0" ] && [ "$(cat "$sandbox/sent-body")" = '{"token":"preset-refresh"}' ] && grep -q 'APP_TOKEN=fresh-pat REFRESH=preset-refresh' "$sandbox/stdout"; then
   pass "existing OSC_REFRESH_TOKEN is used and kept"
 else
   fail "preset refresh token (rc=$rc)"

@@ -57,8 +57,8 @@ docker run --rm \
 | `S3_ENDPOINT_URL` | Custom S3 endpoint URL (for MinIO or other S3-compatible services) |
 | `AWS_ACCESS_KEY_ID` | AWS/S3 access key ID |
 | `AWS_SECRET_ACCESS_KEY` | AWS/S3 secret access key |
-| `OSC_ACCESS_TOKEN` | Access token for Eyevinn Open Source Cloud config service |
-| `OSC_REFRESH_TOKEN` | Set by the runner to the original long-lived `OSC_ACCESS_TOKEN` (unless already set). Exchange it for a 1 hour token with `POST https://token.svc.<env>.osaas.io/runner-token/refresh` and body `{"token": "<OSC_REFRESH_TOKEN>"}`; the response field `token` is the new token. A parameter store key with the same name overrides it. Example: `requests.post(f"https://token.svc.{env}.osaas.io/runner-token/refresh", json={"token": os.environ["OSC_REFRESH_TOKEN"]}).json()["token"]` |
+| `OSC_ACCESS_TOKEN` | Access token for Eyevinn Open Source Cloud config service. When `CONFIG_SVC` is set, the runner exchanges the runner token for a 1 hour PAT at start and your app receives that PAT here. Renew it with `OSC_REFRESH_TOKEN`. If the exchange fails, the original token is kept. |
+| `OSC_REFRESH_TOKEN` | Set by the runner to the original long-lived runner token (unless already set). `OSC_ACCESS_TOKEN` is the 1 hour PAT renewed with this token. Exchange it for a 1 hour token with `POST https://token.svc.<env>.osaas.io/runner-token/refresh` and body `{"token": "<OSC_REFRESH_TOKEN>"}`; the response field `token` is the new token. A parameter store key with the same name overrides it. Example: `requests.post(f"https://token.svc.{env}.osaas.io/runner-token/refresh", json={"token": os.environ["OSC_REFRESH_TOKEN"]}).json()["token"]` |
 | `CONFIG_API_KEY` | Optional API key for encrypted parameter store. When set alongside `OSC_ACCESS_TOKEN` and `CONFIG_SVC`, secret parameters are decrypted before being injected as environment variables. |
 | `CONFIG_SVC` | URL to config service endpoint |
 | `PORT` | Port to run the application on (default: `8080`) |
