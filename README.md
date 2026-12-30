@@ -71,7 +71,7 @@ The runner automatically detects and installs dependencies from:
 - `requirements.txt` - Traditional pip requirements file
 - `setup.py` - Legacy setuptools configuration
 
-If a `setup.sh` script is present in the repository root, it will be executed after dependency installation.
+If a `setup.sh` script is present in the repository root, it will be executed after dependency installation. For an example, see [Converting Word and Excel files to PDF](#converting-word-and-excel-files-to-pdf).
 
 ## Automatic Framework Detection
 
@@ -117,6 +117,36 @@ docker run --rm \
   eyevinn/python-runner \
   gunicorn -w 4 -b 0.0.0.0:8080 main:app
 ```
+
+## Converting Word and Excel files to PDF
+
+The image does not include LibreOffice. An app can install it at start with a `setup.sh` file. [`examples/document-to-pdf`](examples/document-to-pdf) is a FastAPI app that does this: `POST /convert` takes a `.doc`, `.docx`, `.xls` or `.xlsx` file of up to 10 MB and returns a PDF.
+
+Copy `main.py`, `requirements.txt` and `setup.sh` to the root of your own repository and create your app from that repository. Then send it a file:
+
+```bash
+curl --fail -F file=@report.docx -o report.pdf https://<your-app-url>/convert
+```
+
+Before you use it:
+
+- LibreOffice is installed again at every container start, and the app does not answer until `setup.sh` has finished. If `setup.sh` fails or takes more than 300 seconds, the container stops.
+- The install downloads packages from the Debian mirrors, so a start fails if they cannot be reached.
+- The example has no authentication. Add it before you send real documents to the app.
+- The app converts one file at a time, and other uploads wait their turn.
+- The Carlito, Caladea and Liberation fonts have the same character widths as Calibri, Cambria, Arial, Times New Roman and Courier New. Text in other fonts can get different line and page breaks.
+- LibreOffice does not lay out every document the way Microsoft Office does, so check the PDFs. A large spreadsheet becomes many pages.
+
+We measured the example as a My App on our development environment with a 512 MiB memory limit. Your files can need more time and memory than these did.
+
+| What | Measured |
+|------|----------|
+| `setup.sh` (126 MB download, 415 MB on disk) | 15 to 18 seconds |
+| Small `.doc`, `.docx`, `.xls` and `.xlsx` files | under 1 second each |
+| A 105 page `.docx` (6.8 MB) and a 10,000 row `.xlsx` | about 2 seconds each |
+| Peak memory of the app and LibreOffice together, without file cache | about 205 MiB |
+
+The `.doc` and `.xls` test files were saved by LibreOffice, not by Microsoft Office. No container restarted during the tests.
 
 ## Shutdown with High Availability
 
