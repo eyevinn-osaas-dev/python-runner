@@ -260,7 +260,31 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ] && [ -n "${CONFIG_SVC:-}" ]; then
   else
     refresh_code=$(node -e "$refresh_parse" "$refresh_resp_file" code 2>/dev/null) || refresh_code=""
     refresh_code=$(printf '%s' "$refresh_code" | tr -cd 'A-Za-z0-9_-')
-    echo "[CONFIG] WARNING: runner token exchange failed (HTTP ${refresh_status:-000}, code=${refresh_code:-none}); using the original token" >&2
+    runner_refusal_cause=""
+    if [ "$refresh_status" = "401" ]; then
+      runner_refusal_cause=$(node -e "$refresh_parse" "$refresh_resp_file" cause 2>/dev/null) || runner_refusal_cause=""
+      case "$refresh_code" in
+        refresh_token_expired|refresh_token_revoked)
+          if [ "$refresh_code" = "refresh_token_revoked" ]; then
+            echo "[CONFIG] ERROR: runner credential refused: it has been revoked." >&2
+          elif [ "$runner_refusal_cause" = "expired" ]; then
+            echo "[CONFIG] ERROR: runner credential refused: it has expired." >&2
+          elif [ "$runner_refusal_cause" = "invalid" ]; then
+            echo "[CONFIG] ERROR: runner credential refused: it failed verification." >&2
+          else
+            echo "[CONFIG] ERROR: runner credential refused." >&2
+          fi
+          if [ -n "${CONFIG_SVC:-}" ]; then
+            echo "[CONFIG] Action required: bind the same parameter store '$CONFIG_SVC' again with the 'update-my-app-config' MCP tool or PATCH /myapps/{appId}/config. A fine-grained access token cannot do this." >&2
+          fi
+          ;;
+      esac
+    fi
+    if [ "$runner_refusal_cause" = "invalid" ]; then
+      echo "[CONFIG] WARNING: runner token exchange failed (HTTP $refresh_status); using the original token" >&2
+    else
+      echo "[CONFIG] WARNING: runner token exchange failed (HTTP ${refresh_status:-000}, code=${refresh_code:-none}); using the original token" >&2
+    fi
   fi
   rm -f "$refresh_body_file" "$refresh_resp_file"
   echo "[CONFIG] Loading environment variables from config service '$CONFIG_SVC'"
@@ -350,7 +374,12 @@ if [ -n "${OSC_ACCESS_TOKEN:-}" ] && [ -n "${CONFIG_SVC:-}" ]; then
       echo "[CONFIG] ERROR: Failed to load config (exit $config_exit): $(redact_config_log "$config_err_output")" >&2
     fi
     if echo "$config_err_output" | grep -qiE '401|403|unauthori[sz]ed|forbidden|expired'; then
-      echo "[CONFIG] Hint: the access token may have expired. Run refresh-app-config to renew it." >&2
+      if [ "${runner_refusal_cause:-}" = "invalid" ]; then
+        echo "[CONFIG] Hint: the access token was not accepted." >&2
+      else
+        echo "[CONFIG] Hint: the access token may have expired." >&2
+      fi
+      echo "[CONFIG] Action required: bind the same parameter store '$CONFIG_SVC' again with the 'update-my-app-config' MCP tool or PATCH /myapps/{appId}/config. A fine-grained access token cannot do this." >&2
     fi
   else
     # Never print the output itself: it holds decrypted parameter values.
